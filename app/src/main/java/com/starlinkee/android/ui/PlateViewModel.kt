@@ -35,6 +35,9 @@ class PlateViewModel : ViewModel() {
     private val _uiState = MutableStateFlow<PlateUiState>(PlateUiState.Idle)
     val uiState: StateFlow<PlateUiState> = _uiState
 
+    private val _nfcError = MutableStateFlow<String?>(null)
+    val nfcError: StateFlow<String?> = _nfcError
+
     private var currentPlateNumber: String = ""
     private var pendingIdempotencyKey: String? = null
     private var repository: PlateRepository? = null
@@ -124,6 +127,14 @@ class PlateViewModel : ViewModel() {
         _uiState.value = PlateUiState.Idle
         currentPlateNumber = ""
         pendingIdempotencyKey = null
+    }
+
+    fun setNfcError(message: String) {
+        _nfcError.value = message
+    }
+
+    fun clearNfcError() {
+        _nfcError.value = null
     }
 
     private fun bytesToHex(bytes: ByteArray): String =

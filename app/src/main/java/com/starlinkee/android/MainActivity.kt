@@ -8,6 +8,7 @@ import android.net.NetworkCapabilities
 import android.nfc.NfcAdapter
 import android.nfc.Tag
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
@@ -19,6 +20,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKeys
 import com.starlinkee.android.ui.PlateScreen
 import com.starlinkee.android.ui.PlateUiState
 import com.starlinkee.android.ui.PlateViewModel
@@ -33,21 +36,36 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         nfcAdapter = NfcAdapter.getDefaultAdapter(this)
 
-        val prefs = getSharedPreferences("starlinkee_prefs", Context.MODE_PRIVATE)
+        val masterKeyAlias = MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC)
+        val prefs = EncryptedSharedPreferences.create(
+            "starlinkee_secure_prefs",
+            masterKeyAlias,
+            this,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
         val savedApiKey = prefs.getString("api_key", "") ?: ""
         viewModel.updateApiKey(savedApiKey)
 
         setContent {
             MaterialTheme {
+                val snackbarHostState = remember { SnackbarHostState() }
+                
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    AppContent(
-                        viewModel = viewModel,
-                        initialApiKey = savedApiKey,
-                        onApiKeySave = { newKey ->
-                            prefs.edit().putString("api_key", newKey).apply()
-                            viewModel.updateApiKey(newKey)
-                        }
-                    )
+                    Scaffold(
+                        snackbarHost = { SnackbarHost(snackbarHostState) }
+                    ) { padding ->
+                        AppContent(
+                            viewModel = viewModel,
+                            initialApiKey = savedApiKey,
+                            onApiKeySave = { newKey ->
+                                prefs.edit().putString("api_key", newKey).apply()
+                                viewModel.updateApiKey(newKey)
+                            },
+                            snackbarHostState = snackbarHostState,
+                            modifier = Modifier.padding(padding)
+                        )
+                    }
                 }
             }
         }
@@ -55,10 +73,25 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        checkNfcEnabled()
         val uiState = viewModel.uiState.value
         if (uiState is PlateUiState.WaitingForNfc) {
             enableNfcDispatch()
         }
+    }
+
+    private fun checkNfcEnabled() {
+        if (nfcAdapter != null && !nfcAdapter!!.isEnabled) {
+            viewModel.setNfcError("NFC jest wyłączone. Włącz je w ustawieniach.")
+        } else if (nfcAdapter == null) {
+            viewModel.setNfcError("Urządzenie nie obsługuje NFC.")
+        } else {
+            viewModel.clearNfcError()
+        }
+    }
+
+    fun openNfcSettings() {
+        startActivity(Intent(Settings.ACTION_NFC_SETTINGS))
     }
 
     override fun onPause() {
@@ -100,13 +133,30 @@ class MainActivity : ComponentActivity() {
 private fun AppContent(
     viewModel: PlateViewModel,
     initialApiKey: String,
-    onApiKeySave: (String) -> Unit
+    onApiKeySave: (String) -> Unit,
+    snackbarHostState: SnackbarHostState,
+    modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val nfcError by viewModel.nfcError.collectAsStateWithLifecycle()
     var showSettings by remember { mutableStateOf(false) }
     var currentApiKey by remember { mutableStateOf(initialApiKey) }
 
     val activity = androidx.compose.ui.platform.LocalContext.current as MainActivity
+
+    // Handle NFC error notifications
+    LaunchedEffect(nfcError) {
+        nfcError?.let {
+            val result = snackbarHostState.showSnackbar(
+                message = it,
+                actionLabel = "Ustawienia",
+                duration = SnackbarDuration.Long
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                activity.openNfcSettings()
+            }
+        }
+    }
 
     // Enable/disable NFC dispatch whenever waiting state changes
     LaunchedEffect(uiState) {
@@ -136,7 +186,8 @@ private fun AppContent(
                         }
                     }
                 )
-            }
+            },
+            modifier = modifier
         ) { paddingValues ->
             PlateScreen(
                 uiState = uiState,
